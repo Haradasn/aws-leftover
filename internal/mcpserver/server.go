@@ -38,6 +38,7 @@ type ScanOutput struct {
 type CheckInfo struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
+	Custom      bool   `json:"custom"`
 }
 
 // ListChecksOutput is the result of the list_checks tool.
@@ -89,12 +90,12 @@ func New(run ScanFunc, base scan.Options, version string) *mcp.Server {
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "list_checks",
 		Title:       "List the resource checks",
-		Description: "Lists the checks scan_aws_cost_leftovers can run, so a subset can be requested.",
+		Description: "Lists the checks scan_aws_cost_leftovers can run, built-in and custom (from the config file), so a subset can be requested.",
 		Annotations: readOnly,
 	}, func(context.Context, *mcp.CallToolRequest, ListChecksInput) (*mcp.CallToolResult, ListChecksOutput, error) {
 		var out ListChecksOutput
-		for _, c := range scan.Checks {
-			out.Checks = append(out.Checks, CheckInfo{Name: c.Name, Description: c.Description})
+		for _, c := range append(append([]scan.Check{}, scan.Checks...), base.Extra...) {
+			out.Checks = append(out.Checks, CheckInfo{Name: c.Name, Description: c.Description, Custom: c.Custom})
 		}
 		return nil, out, nil
 	})

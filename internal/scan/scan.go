@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"sort"
 	"strings"
 	"sync"
@@ -22,6 +23,9 @@ type Options struct {
 	HomeRegion string
 	// Checks to run, by name. Empty means all checks.
 	Checks []string
+	// Extra holds additional checks, such as custom checks from a config
+	// file. They run alongside the built-in checks.
+	Extra []Check
 	// MinMonthlyUSD drops priced findings cheaper than this.
 	MinMonthlyUSD float64
 	// HideFree drops findings that are known to cost nothing by themselves
@@ -35,9 +39,13 @@ type Options struct {
 
 // Run scans the account and returns a report ordered by estimated cost.
 func Run(ctx context.Context, f ClientFactory, opts Options) (*Report, error) {
-	checks, err := selectChecks(opts.Checks)
+	checks, err := selectChecks(opts.Checks, opts.Extra)
 	if err != nil {
 		return nil, err
+	}
+	home := opts.HomeRegion
+	if home == "" {
+		home = "us-east-1"
 	}
 	regions := opts.Regions
 	if len(regions) == 0 {
@@ -66,9 +74,11 @@ func Run(ctx context.Context, f ClientFactory, opts Options) (*Report, error) {
 		errs     []ScanError
 		wg       sync.WaitGroup
 	)
-	clients := make(map[string]Clients, len(regions))
-	for _, r := range regions {
-		clients[r] = f.ForRegion(r)
+	clients := make(map[string]Clients, len(regions)+1)
+	for _, r := range append([]string{home}, regions...) {
+		if _, ok := clients[r]; !ok {
+			clients[r] = f.ForRegion(r)
+		}
 	}
 	for i := 0; i < conc; i++ {
 		wg.Add(1)
@@ -78,21 +88,32 @@ func Run(ctx context.Context, f ClientFactory, opts Options) (*Report, error) {
 				fs, err := j.check.Run(ctx, clients[j.region], j.region)
 				mu.Lock()
 				findings = append(findings, fs...)
-				if err != nil {
+				if err != nil && !unavailableInRegion(err) {
 					errs = append(errs, ScanError{Region: j.region, Check: j.check.Name, Error: describeErr(err)})
 				}
 				mu.Unlock()
 			}
 		}()
 	}
-loop:
+	var all []job
+	for _, c := range checks {
+		if c.Global {
+			all = append(all, job{home, c})
+		}
+	}
 	for _, r := range regions {
 		for _, c := range checks {
-			select {
-			case jobs <- job{r, c}:
-			case <-ctx.Done():
-				break loop
+			if !c.Global {
+				all = append(all, job{r, c})
 			}
+		}
+	}
+loop:
+	for _, j := range all {
+		select {
+		case jobs <- j:
+		case <-ctx.Done():
+			break loop
 		}
 	}
 	close(jobs)
@@ -187,16 +208,24 @@ func EnabledRegions(ctx context.Context, f ClientFactory, home string) ([]string
 	return regions, nil
 }
 
-func selectChecks(names []string) ([]Check, error) {
+func selectChecks(names []string, extra []Check) ([]Check, error) {
+	available := append(append([]Check{}, Checks...), extra...)
+	seen := map[string]bool{}
+	for _, c := range available {
+		if seen[c.Name] {
+			return nil, fmt.Errorf("duplicate check name %q", c.Name)
+		}
+		seen[c.Name] = true
+	}
 	if len(names) == 0 {
-		return Checks, nil
+		return available, nil
 	}
 	want := map[string]bool{}
 	for _, n := range names {
 		want[strings.TrimSpace(n)] = true
 	}
 	var out []Check
-	for _, c := range Checks {
+	for _, c := range available {
 		if want[c.Name] {
 			out = append(out, c)
 			delete(want, c.Name)
@@ -208,10 +237,26 @@ func selectChecks(names []string) ([]Check, error) {
 			unknown = append(unknown, n)
 		}
 		sort.Strings(unknown)
+		var names []string
+		for _, c := range available {
+			names = append(names, c.Name)
+		}
 		return nil, fmt.Errorf("unknown check(s) %s; available: %s",
-			strings.Join(unknown, ", "), strings.Join(CheckNames(), ", "))
+			strings.Join(unknown, ", "), strings.Join(names, ", "))
 	}
 	return out, nil
+}
+
+// unavailableInRegion reports errors that only mean "this service does not
+// exist in this region", which are not worth showing.
+func unavailableInRegion(err error) bool {
+	var dns *net.DNSError
+	if errors.As(err, &dns) {
+		return true
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "no such host") || strings.Contains(msg, "UnknownEndpoint") ||
+		strings.Contains(msg, "could not resolve endpoint")
 }
 
 func describeErr(err error) string {

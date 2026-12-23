@@ -13,10 +13,10 @@ import (
 	"github.com/Haradasn/aws-leftover/internal/scan"
 )
 
-func connect(t *testing.T, run ScanFunc) *mcp.ClientSession {
+func connect(t *testing.T, run ScanFunc, extra ...scan.Check) *mcp.ClientSession {
 	t.Helper()
 	ctx := context.Background()
-	srv := New(run, scan.Options{HomeRegion: "us-east-1"}, "test")
+	srv := New(run, scan.Options{HomeRegion: "us-east-1", Extra: extra}, "test")
 	st, ct := mcp.NewInMemoryTransports()
 	if _, err := srv.Connect(ctx, st, nil); err != nil {
 		t.Fatal(err)
@@ -110,7 +110,19 @@ func TestScanToolReportsErrors(t *testing.T) {
 }
 
 func TestListChecks(t *testing.T) {
-	cs := connect(t, nil)
+	extra := scan.Check{Name: "my-custom", Description: "custom: x", Custom: true}
+	var got scan.Options
+	cs := connect(t, func(_ context.Context, o scan.Options) (*scan.Report, error) {
+		got = o
+		return fakeReport(0), nil
+	}, extra)
+	if _, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "scan_aws_cost_leftovers",
+		Arguments: map[string]any{"checks": []string{"my-custom"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Extra) != 1 || got.Extra[0].Name != "my-custom" || got.Checks[0] != "my-custom" {
+		t.Errorf("custom checks not passed to the scan: %+v", got)
+	}
 	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: "list_checks", Arguments: map[string]any{}})
 	if err != nil {
 		t.Fatal(err)
@@ -118,7 +130,7 @@ func TestListChecks(t *testing.T) {
 	raw, _ := json.Marshal(res.StructuredContent)
 	var out ListChecksOutput
 	_ = json.Unmarshal(raw, &out)
-	if len(out.Checks) != len(scan.Checks) {
-		t.Errorf("got %d checks", len(out.Checks))
+	if len(out.Checks) != len(scan.Checks)+1 || !out.Checks[len(out.Checks)-1].Custom {
+		t.Errorf("got %+v", out.Checks)
 	}
 }

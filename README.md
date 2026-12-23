@@ -6,6 +6,7 @@ AWS アカウントの **消し忘れて料金がかかっていそうなリソ�
 - **全リージョンを並行で調べる**: アカウントで有効なリージョンを自動で見つけて同時に調べます。
 - **月額の目安で並べる**: NAT Gateway、EKS、ロードバランサーのように「置いておくだけでかかる」ものが上に来ます。
 - **AI アシスタントから呼べる**: `aws-leftover mcp` で MCP サーバーになり、Claude などに「いま AWS でお金がかかってるものある？」と聞くだけで使えます。
+- **チェックを設定ファイルで足せる**: 「どのサービスの、どの一覧 API を呼び、1 件いくらと見るか」を YAML に書けば、Go を書かずに調べる対象を増やせます（[カスタムチェック](#カスタムチェック)）。
 
 > ハンズオンや検証のあとに「何か残ってないかな」を 10 秒で確かめるためのツールです。消すのは自分の目で確認してから、コンソールや IaC で行ってください。
 
@@ -16,7 +17,7 @@ AWS アカウントの **消し忘れて料金がかかっていそうなリソ�
 | aws-nuke / cloud-nuke | 消す（それが目的） | なし | 非常に多い | なし |
 | CleanCloud（Python） | 消さない | あり | 「無駄」中心（未使用の EBS、IP など） | 記載なし |
 | aws-clutter（Python） | 消さない | あり | EBS と LB のみ | なし |
-| **aws-leftover** | **消さない** | **あり** | 「無駄」に加え、動いていて課金中のもの（EC2、NAT、EKS、エンドポイントなど） | **stdio / HTTP** |
+| **aws-leftover** | **消さない** | **あり** | 「無駄」に加え、動いていて課金中のもの（EC2、NAT、EKS、SageMaker、AgentCore など）。設定ファイルで追加可 | **stdio / HTTP** |
 
 ## インストール
 
@@ -38,6 +39,7 @@ aws-leftover --min-usd 5 --hide-free      # 月 $5 未満と、それ自体は�
 aws-leftover --checks nat-gateways,eks    # 調べる項目を絞る
 aws-leftover --format json                # JSON で出力
 aws-leftover checks                       # 調べる項目の一覧
+aws-leftover --config my-checks.yaml      # カスタムチェックも一緒に調べる
 ```
 
 出力例（テスト用のダミーデータ。列は一部省略）:
@@ -76,6 +78,17 @@ By service: eks $73.00, ec2 $68.49, rds $26.21, elb $18.25, elbv2 $16.43, logs $
 | `eks` | EKS クラスター | $0.10/時（コントロールプレーン） |
 | `logs` | データが残っている CloudWatch Logs | $0.03/GB・月。保持期間なしを明記 |
 | `cloudformation` | CloudFormation スタック | 無料。何を消せばよいかの手がかりとして表示 |
+| `s3` | S3 バケット（リージョンごと） | CloudWatch の日次メトリクスの Standard 容量 × $0.023/GB・月。他のストレージクラスとリクエストは含まない |
+| `ecr` | ECR リポジトリ | イメージの合計サイズ × $0.10/GB・月（共有レイヤーを重複して数えるので上限の目安） |
+| `dynamodb` | DynamoDB テーブル | プロビジョンド容量（RCU/WCU）+ ストレージ $0.25/GB・月。オンデマンドはストレージのみ |
+| `secrets` | Secrets Manager のシークレット | 1 つ月 $0.40。値は一切読みません |
+| `kms` | カスタマー管理の KMS キー | 1 つ月 $1。無効化中も課金、削除予定は対象外。AWS 管理キーは除外 |
+| `agentcore` | Bedrock AgentCore の Runtime、Gateway、Memory、カスタム Browser / Code Interpreter | 使った分だけの課金なので目安は出さず `?` で一覧に出します |
+| `sagemaker` | ノートブックインスタンス、エンドポイント、起動中の Studio アプリ | インスタンス種別の時間単価（エンドポイントは台数分）+ ノートブックのストレージ |
+| `opensearch` | OpenSearch Service ドメイン | データノード（と専用マスター）の時間単価 + EBS |
+| `opensearch-serverless` | OpenSearch Serverless コレクション | アイドルでも最低 OCU の課金があるため一覧に出します（目安は `?`） |
+
+そのリージョンでまだ提供されていないサービス（AgentCore など）は、エラーにせず静かに飛ばします。
 
 ## MCP サーバーとして使う
 
@@ -125,6 +138,72 @@ Meta の秘書アプリ「Muse」は、カスタムコネクタとして **公�
 - HTTPS の終端と認証（OAuth か長いトークン）を必ず付ける
 - 使うときだけ立ち上げる
 
+## カスタムチェック
+
+組み込みにないリソースは、YAML（または JSON）に書いて足せます。CLI でも MCP でも同じファイルを使います。
+
+```sh
+aws-leftover --config my-checks.yaml            # 組み込み + カスタムを調べる
+aws-leftover checks --config my-checks.yaml     # 書いた内容の検査と一覧
+aws-leftover mcp --config my-checks.yaml        # MCP からもカスタムチェックが動く
+export AWS_LEFTOVER_CONFIG=my-checks.yaml       # 毎回の --config を省略
+```
+
+例（[examples/custom-checks.yaml](examples/custom-checks.yaml) にもっとあります）:
+
+```yaml
+checks:
+  # ElastiCache の cache.t3.micro ノードを、1 ノード $0.017/時 × ノード数で見る
+  - name: elasticache-t3-micro
+    kind: ElastiCache Cluster          # 表の KIND 列に出る名前
+    service: elasticache               # 使えるサービス名は下の一覧
+    operation: DescribeCacheClusters   # List / Describe / Get で始まる操作だけ
+    params: {}                         # 操作への入力（SDK の Input 構造体のフィールド名）
+    regions: all                       # all（既定）/ global / [ap-northeast-1, us-east-1]
+    items: CacheClusters               # 応答の中で 1 件ずつ並んでいる場所
+    id: CacheClusterId
+    state: CacheClusterStatus
+    detail: CacheNodeType
+    created: CacheClusterCreateTime
+    where:                             # 絞り込み（すべて満たすものだけ）
+      - path: CacheNodeType
+        in: [cache.t3.micro]
+    price:
+      hourly_usd: 0.017
+      multiply_by: NumCacheNodes
+
+  # EFS を保存量で見る
+  - name: efs
+    service: efs
+    operation: DescribeFileSystems
+    items: FileSystems
+    id: FileSystemId
+    name_path: Name
+    price:
+      size: {path: SizeInBytes.Value, unit: bytes, usd_per_gb_month: 0.30}
+```
+
+| 項目 | 内容 |
+| --- | --- |
+| `name` | チェック名（英小文字・数字・ハイフン）。組み込みと同じ名前は使えません |
+| `service` / `operation` | 呼ぶ API。操作名は AWS SDK for Go v2 のメソッド名（例: `ListFunctions`） |
+| `params` | 操作への入力。存在しないフィールド名は読み込み時にエラーになります |
+| `regions` | `all`、`global`（ホームリージョンで 1 回だけ。Route 53 など）、またはリージョンの一覧 |
+| `items` / `id` / `name_path` / `state` / `detail` / `created` | 応答の中の場所。`.` で下にたどり、`[]` で配列を展開します（例: `Reservations[].Instances`） |
+| `where` | `path` に対する `in` / `not_in` / `exists` の絞り込み |
+| `price` | `monthly_usd`、`hourly_usd`、`size`（`path`・`unit`: bytes/mb/gb・`usd_per_gb_month`）を足し、`multiply_by` の数値を掛けます。書かなければ `?` で一覧に出します |
+| `paginate` | 次ページのトークン名。`NextToken` と `Marker`/`NextMarker` は自動で扱うので、それ以外のとき（例: Lightsail の `PageToken`/`NextPageToken`）だけ書きます |
+| `note` / `kind` / `description` | 表示用 |
+
+使えるサービス: apigateway, apigatewayv2, apprunner, bedrock, bedrock-agentcore, cloudformation, cloudwatch, dynamodb, ec2, ecr, ecs, efs, eks, elasticache, elb, elbv2, glue, kinesis, kms, lambda, lightsail, logs, opensearch, opensearch-serverless, rds, redshift, route53, s3, sagemaker, secretsmanager, sfn, sqs（増やすときは `internal/scan/registry.go` に 1 行足します）
+
+### カスタムチェックでも読み取り専用を守る仕組み
+
+- 操作名が `List`・`Describe`・`Get` で始まらないものは、読み込み時に拒否します。実行直前にももう一度確かめます。
+- 読み取りでも秘密や中身を返す操作は拒否します（`GetSecretValue`、`GetAuthorizationToken` など名前に Token・Credential・SecretValue・Password・Decrypt・Presigned・Download を含むもの、`GetObject`、`GetParameter(s)`、`GetFunction` など）。
+- 結果に出るのは `id` や `state` など指定した場所の値だけで、API の応答をそのまま MCP に渡すことはありません。
+- カスタムチェックに必要な IAM 権限（例: `elasticache:DescribeCacheClusters`）は、使う人が自分で付けてください。
+
 ## IAM 権限
 
 必要なのは [examples/iam-policy.json](examples/iam-policy.json) の読み取り権限だけです。AWS 管理ポリシーの `ReadOnlyAccess` でも動きます。
@@ -133,11 +212,13 @@ Meta の秘書アプリ「Muse」は、カスタムコネクタとして **公�
 
 - AWS クライアントは `Describe*` / `List*` / `Get*` だけを持つ小さなインターフェース越しにしか使いません。書き込み系のメソッドを足すと `TestInterfacesAreReadOnly` が失敗します。
 - さらに `TestNoWriteCallsInSource` が、ソース中に `Delete`・`Terminate`・`Stop`・`Modify` などで始まる呼び出しがないことを構文木で確かめます。
+- カスタムチェックは上の「カスタムチェックでも読み取り専用を守る仕組み」で制限しています（`TestCheckOperation` などで確認）。
 
 ## 制限
 
 - 料金は目安です。リージョン差、Savings Plans や RI、従量部分は反映しません。
-- 対象は上の 12 項目です。SageMaker、OpenSearch、ElastiCache、Redshift などはまだ見ていません。
+- 組み込みは上の 21 項目です。それ以外はカスタムチェックで足してください。
+- S3 の容量は CloudWatch の日次メトリクスなので、作ったばかりのバケットは容量が出ません。
 - Aurora のストレージと I/O、Aurora Serverless v2、ライセンス込みのエンジンは目安に含みません。
 
 ## 開発

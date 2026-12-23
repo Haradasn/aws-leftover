@@ -1,0 +1,76 @@
+# aws-leftover のカスタムチェックの例です。
+#   aws-leftover --config examples/custom-checks.yaml
+#   aws-leftover mcp --config examples/custom-checks.yaml
+#
+# 使える操作は名前が List / Describe / Get で始まる読み取りだけです。
+# 単価は us-east-1 のおおよその値なので、自分の環境に合わせて直してください。
+
+checks:
+  # Route 53 のホストゾーンは 1 つ月 $0.50。グローバルなので 1 回だけ呼ぶ。
+  - name: route53-zones
+    kind: Route 53 Hosted Zone
+    service: route53
+    operation: ListHostedZones
+    regions: global
+    items: HostedZones
+    id: Id
+    name_path: Name
+    price:
+      monthly_usd: 0.50
+
+  # ElastiCache のノード。単価は cache.t3.micro の例で、ノード数を掛ける。
+  - name: elasticache-t3-micro
+    kind: ElastiCache Cluster
+    service: elasticache
+    operation: DescribeCacheClusters
+    items: CacheClusters
+    id: CacheClusterId
+    state: CacheClusterStatus
+    detail: CacheNodeType
+    created: CacheClusterCreateTime
+    where:
+      - path: CacheNodeType
+        in: [cache.t3.micro]
+    price:
+      hourly_usd: 0.017
+      multiply_by: NumCacheNodes
+
+  # EFS は保存量に応じて課金（Standard クラスの単価）。
+  - name: efs
+    kind: EFS File System
+    service: efs
+    operation: DescribeFileSystems
+    items: FileSystems
+    id: FileSystemId
+    name_path: Name
+    state: LifeCycleState
+    created: CreationTime
+    price:
+      size:
+        path: SizeInBytes.Value
+        unit: bytes
+        usd_per_gb_month: 0.30
+
+  # Lightsail はプランごとに月額が違うので、価格を書かずに一覧だけ出す（? と表示）。
+  - name: lightsail-instances
+    kind: Lightsail Instance
+    service: lightsail
+    operation: GetInstances
+    items: Instances
+    id: Name
+    state: State.Name
+    detail: BundleId
+    paginate:
+      input: PageToken
+      output: NextPageToken
+
+  # Bedrock のプロビジョンドスループットは止め忘れると高額になる。
+  - name: bedrock-provisioned
+    kind: Bedrock Provisioned Throughput
+    service: bedrock
+    operation: ListProvisionedModelThroughputs
+    items: ProvisionedModelSummaries
+    id: ProvisionedModelName
+    state: Status
+    detail: ModelUnits
+    note: billed per model unit-hour; check the commitment term

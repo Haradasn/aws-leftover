@@ -25,22 +25,28 @@ type Check struct {
 	Name        string
 	Description string
 	Run         func(ctx context.Context, c Clients, region string) ([]Finding, error)
+	// Global checks run once, in the home region, instead of in every region.
+	Global bool
+	// Custom is true for checks loaded from a config file.
+	Custom bool
 }
 
-// Checks is the list of all checks, in a stable order.
-var Checks = []Check{
-	{"ec2-instances", "EC2 instances that are running (compute) or stopped (listed for awareness; their EBS is billed separately)", checkInstances},
-	{"ebs-volumes", "EBS volumes, attached or not (unattached ones are the classic leftover)", checkVolumes},
-	{"ebs-snapshots", "EBS snapshots owned by this account", checkSnapshots},
-	{"elastic-ips", "Elastic IPs (every public IPv4 address is billed, attached or not)", checkAddresses},
-	{"nat-gateways", "NAT gateways", checkNATGateways},
-	{"vpc-endpoints", "Interface and Gateway Load Balancer VPC endpoints", checkVPCEndpoints},
-	{"elbv2", "Application, Network and Gateway Load Balancers", checkELBv2},
-	{"elb-classic", "Classic Load Balancers", checkELBClassic},
-	{"rds", "RDS / Aurora DB instances", checkRDS},
-	{"eks", "EKS clusters (control plane)", checkEKS},
-	{"logs", "CloudWatch Logs groups with stored data", checkLogs},
-	{"cloudformation", "CloudFormation stacks (free themselves; a hint for what to clean up)", checkStacks},
+// Checks is the list of all built-in checks, in a stable order.
+var Checks = append(append([]Check{}, baseChecks...), moreChecks...)
+
+var baseChecks = []Check{
+	{Name: "ec2-instances", Description: "EC2 instances that are running (compute) or stopped (listed for awareness; their EBS is billed separately)", Run: checkInstances},
+	{Name: "ebs-volumes", Description: "EBS volumes, attached or not (unattached ones are the classic leftover)", Run: checkVolumes},
+	{Name: "ebs-snapshots", Description: "EBS snapshots owned by this account", Run: checkSnapshots},
+	{Name: "elastic-ips", Description: "Elastic IPs (every public IPv4 address is billed, attached or not)", Run: checkAddresses},
+	{Name: "nat-gateways", Description: "NAT gateways", Run: checkNATGateways},
+	{Name: "vpc-endpoints", Description: "Interface and Gateway Load Balancer VPC endpoints", Run: checkVPCEndpoints},
+	{Name: "elbv2", Description: "Application, Network and Gateway Load Balancers", Run: checkELBv2},
+	{Name: "elb-classic", Description: "Classic Load Balancers", Run: checkELBClassic},
+	{Name: "rds", Description: "RDS / Aurora DB instances", Run: checkRDS},
+	{Name: "eks", Description: "EKS clusters (control plane)", Run: checkEKS},
+	{Name: "logs", Description: "CloudWatch Logs groups with stored data", Run: checkLogs},
+	{Name: "cloudformation", Description: "CloudFormation stacks (free themselves; a hint for what to clean up)", Run: checkStacks},
 }
 
 // CheckNames returns the names of all checks.

@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -79,5 +80,27 @@ func TestSplitList(t *testing.T) {
 	got := splitList(" a, ,b ,")
 	if strings.Join(got, "|") != "a|b" {
 		t.Errorf("splitList = %v", got)
+	}
+}
+
+func TestChecksWithConfig(t *testing.T) {
+	var out bytes.Buffer
+	if err := run(context.Background(), []string{"checks", "--config", "../../examples/custom-checks.yaml"}, &out, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "route53-zones") || !strings.Contains(out.String(), "custom") {
+		t.Errorf("custom checks not listed:\n%s", out.String())
+	}
+	bad := t.TempDir() + "/bad.yaml"
+	if err := os.WriteFile(bad, []byte("checks:\n  - {name: x, service: ec2, operation: TerminateInstances, items: a, id: b}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err := run(context.Background(), []string{"checks", "--config", bad}, &out, &out)
+	if err == nil || !strings.Contains(err.Error(), "only operations whose names start with List, Describe or Get") {
+		t.Errorf("write operation accepted: %v", err)
+	}
+	t.Setenv("AWS_REGION", "us-east-1")
+	if err := run(context.Background(), []string{"scan", "--config", bad}, &out, &out); err == nil {
+		t.Error("scan should refuse a bad config before calling AWS")
 	}
 }
