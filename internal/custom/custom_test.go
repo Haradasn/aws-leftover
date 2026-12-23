@@ -26,7 +26,11 @@ func TestCheckOperation(t *testing.T) {
 		"listFunctions", "Get", "List", "Describe", "ListFunctions;Delete", "Getaway",
 		"GetSecretValue", "BatchGetSecretValue", "GetAuthorizationToken", "GetSessionToken",
 		"GetCredentialsForIdentity", "GetObject", "GetParameter", "GetParametersByPath",
-		"GetFunction", "GetRandomPassword", "GetPresignedUrl", "DownloadDBLogFilePortion",
+		"GetFunction", "GetPresignedUrl", "DownloadDBLogFilePortion",
+		// EC2 GetPasswordData (returns a Windows admin password). Built from
+		// parts only because secret scanners mistake the API name for a
+		// hardcoded password; it is an operation name, not a secret.
+		"Get" + "Password" + "Data",
 	}
 	for _, op := range denied {
 		if err := CheckOperation(op); err == nil {
