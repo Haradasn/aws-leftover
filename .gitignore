@@ -1,0 +1,4 @@
+/aws-leftover
+/dist/
+*.test
+coverage.out
