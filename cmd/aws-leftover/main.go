@@ -22,6 +22,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/Haradasn/aws-leftover/internal/custom"
 	"github.com/Haradasn/aws-leftover/internal/mcpserver"
 	"github.com/Haradasn/aws-leftover/internal/report"
 	"github.com/Haradasn/aws-leftover/internal/scan"
@@ -29,7 +30,10 @@ import (
 
 var version = "dev"
 
-const tokenEnv = "AWS_LEFTOVER_TOKEN"
+const (
+	tokenEnv  = "AWS_LEFTOVER_TOKEN"
+	configEnv = "AWS_LEFTOVER_CONFIG"
+)
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -51,9 +55,23 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	case "mcp":
 		return runMCP(ctx, args, stderr)
 	case "checks":
+		fs := flag.NewFlagSet("checks", flag.ContinueOnError)
+		fs.SetOutput(stderr)
+		cfg := fs.String("config", os.Getenv(configEnv), "custom check file (YAML or JSON); validated and listed")
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
+		extra, err := loadCustom(*cfg)
+		if err != nil {
+			return err
+		}
 		tw := tabwriter.NewWriter(stdout, 0, 4, 2, ' ', 0)
-		for _, c := range scan.Checks {
-			fmt.Fprintf(tw, "%s\t%s\n", c.Name, c.Description)
+		for _, c := range append(append([]scan.Check{}, scan.Checks...), extra...) {
+			origin := "built-in"
+			if c.Custom {
+				origin = "custom"
+			}
+			fmt.Fprintf(tw, "%s\t%s\t%s\n", c.Name, origin, c.Description)
 		}
 		return tw.Flush()
 	case "version":
@@ -72,7 +90,7 @@ const usage = `aws-leftover: list AWS resources that are probably costing money 
 Usage:
   aws-leftover [scan] [flags]   scan and print a table (or JSON)
   aws-leftover mcp [flags]      run as an MCP server (stdio by default)
-  aws-leftover checks           list the checks
+  aws-leftover checks           list the checks (add --config to validate custom ones)
   aws-leftover version
 
 Run "aws-leftover scan -h" or "aws-leftover mcp -h" for flags.
@@ -84,6 +102,7 @@ type commonFlags struct {
 	regions    string
 	checks     string
 	minUSD     float64
+	config     string
 	hideFree   bool
 	conc       int
 }
@@ -96,17 +115,30 @@ func (c *commonFlags) register(fs *flag.FlagSet) {
 	fs.Float64Var(&c.minUSD, "min-usd", 0, "hide findings estimated below this USD/month")
 	fs.BoolVar(&c.hideFree, "hide-free", false, "hide findings that cost nothing by themselves (stopped instances, stacks)")
 	fs.IntVar(&c.conc, "concurrency", 8, "region/check pairs to scan at once")
+	fs.StringVar(&c.config, "config", os.Getenv(configEnv), "custom check file (YAML or JSON); default $"+configEnv)
 }
 
-func (c *commonFlags) options() scan.Options {
+func (c *commonFlags) options() (scan.Options, error) {
+	extra, err := loadCustom(c.config)
+	if err != nil {
+		return scan.Options{}, err
+	}
 	return scan.Options{
+		Extra:         extra,
 		Regions:       splitList(c.regions),
 		Checks:        splitList(c.checks),
 		HomeRegion:    c.homeRegion,
 		MinMonthlyUSD: c.minUSD,
 		HideFree:      c.hideFree,
 		Concurrency:   c.conc,
+	}, nil
+}
+
+func loadCustom(path string) ([]scan.Check, error) {
+	if path == "" {
+		return nil, nil
 	}
+	return custom.Load(path)
 }
 
 func (c *commonFlags) factory(ctx context.Context) (scan.ClientFactory, error) {
@@ -134,13 +166,17 @@ func runScan(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	if *format != "text" && *format != "json" {
 		return fmt.Errorf("unknown format %q", *format)
 	}
+	opts, err := c.options()
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(ctx, *timeout)
 	defer cancel()
 	f, err := c.factory(ctx)
 	if err != nil {
 		return err
 	}
-	rep, err := scan.Run(ctx, f, c.options())
+	rep, err := scan.Run(ctx, f, opts)
 	if err != nil {
 		return err
 	}
@@ -158,6 +194,10 @@ func runMCP(ctx context.Context, args []string, stderr io.Writer) error {
 	httpAddr := fs.String("http", "", "serve Streamable HTTP on this address (e.g. 127.0.0.1:8765) instead of stdio; requires "+tokenEnv)
 	allowRemote := fs.Bool("allow-remote", false, "allow --http to listen on a non-loopback address")
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	opts, err := c.options()
+	if err != nil {
 		return err
 	}
 	token := os.Getenv(tokenEnv)
@@ -178,7 +218,7 @@ func runMCP(ctx context.Context, args []string, stderr io.Writer) error {
 		defer cancel()
 		return scan.Run(ctx, f, o)
 	}
-	server := mcpserver.New(runScan, c.options(), version)
+	server := mcpserver.New(runScan, opts, version)
 
 	if *httpAddr == "" {
 		log.SetOutput(stderr) // stdout belongs to the MCP protocol

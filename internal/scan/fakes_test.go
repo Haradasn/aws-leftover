@@ -115,6 +115,9 @@ func emptyClients() Clients {
 	return Clients{
 		EC2: &fakeEC2{}, ELBv2: &fakeELBv2{}, ELB: &fakeELB{}, RDS: &fakeRDS{},
 		EKS: &fakeEKS{}, Logs: &fakeLogs{}, CFN: &fakeCFN{},
+		S3: &fakeS3{}, CloudWatch: &fakeCW{}, ECR: &fakeECR{}, DynamoDB: &fakeDDB{},
+		Secrets: &fakeSecrets{}, KMS: &fakeKMS{}, AgentCore: &fakeAgentCore{},
+		SageMaker: &fakeSageMaker{}, OpenSearch: &fakeOpenSearch{}, AOSS: &fakeAOSS{},
 	}
 }
 
@@ -122,7 +125,7 @@ type fakeFactory map[string]Clients
 
 func (f fakeFactory) ForRegion(r string) Clients {
 	if c, ok := f[r]; ok {
-		return c
+		return fillEmpty(c)
 	}
 	return emptyClients()
 }

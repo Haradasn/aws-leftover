@@ -58,3 +58,18 @@ func TestMonthly(t *testing.T) {
 		t.Fatalf("NAT monthly = %v", got)
 	}
 }
+
+func TestMorePrices(t *testing.T) {
+	if p, ok := SageMakerHourly("ml.t3.medium"); !ok || !near(p, 0.05) {
+		t.Errorf("ml.t3.medium = %v %v", p, ok)
+	}
+	if p, ok := OpenSearchHourly("t3.small.search"); !ok || !near(p, 0.036) {
+		t.Errorf("t3.small.search = %v %v", p, ok)
+	}
+	if p, ok := OpenSearchHourly("r6g.xlarge.search"); !ok || !near(p, 0.334) {
+		t.Errorf("r6g.xlarge.search = %v %v", p, ok)
+	}
+	if _, ok := OpenSearchHourly("im4gn.large.search"); ok {
+		t.Error("unknown OpenSearch type should be unpriced")
+	}
+}

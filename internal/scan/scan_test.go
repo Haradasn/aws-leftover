@@ -280,6 +280,9 @@ func TestInterfacesAreReadOnly(t *testing.T) {
 	ifaces := []reflect.Type{
 		reflect.TypeFor[EC2API](), reflect.TypeFor[ELBv2API](), reflect.TypeFor[ELBAPI](),
 		reflect.TypeFor[RDSAPI](), reflect.TypeFor[EKSAPI](), reflect.TypeFor[LogsAPI](), reflect.TypeFor[CFNAPI](),
+		reflect.TypeFor[S3API](), reflect.TypeFor[CloudWatchAPI](), reflect.TypeFor[ECRAPI](), reflect.TypeFor[DynamoDBAPI](),
+		reflect.TypeFor[SecretsAPI](), reflect.TypeFor[KMSAPI](), reflect.TypeFor[AgentCoreAPI](),
+		reflect.TypeFor[SageMakerAPI](), reflect.TypeFor[OpenSearchAPI](), reflect.TypeFor[AOSSAPI](),
 	}
 	for _, it := range ifaces {
 		for i := 0; i < it.NumMethod(); i++ {
@@ -289,8 +292,15 @@ func TestInterfacesAreReadOnly(t *testing.T) {
 			}
 		}
 	}
-	if got := reflect.TypeFor[Clients]().NumField(); got != len(ifaces) {
-		t.Errorf("Clients has %d fields but %d interfaces are checked", got, len(ifaces))
+	ct := reflect.TypeFor[Clients]()
+	ifaceFields := 0
+	for i := 0; i < ct.NumField(); i++ {
+		if ct.Field(i).Type.Kind() == reflect.Interface {
+			ifaceFields++
+		}
+	}
+	if ifaceFields != len(ifaces) {
+		t.Errorf("Clients has %d interface fields but %d interfaces are checked", ifaceFields, len(ifaces))
 	}
 }
 
